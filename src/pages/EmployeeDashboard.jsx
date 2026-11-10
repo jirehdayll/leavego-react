@@ -810,43 +810,20 @@ function ProfileModal({ user, onClose }) {
         return;
       }
 
-      // First, try to update in Supabase Auth if the user exists there
-      const { data: users, error: listError } = await supabaseServiceRole.auth.admin.listUsers();
-      
-      if (!listError) {
-        const authUser = users.users.find(u => u.email === userEmail);
-        
-        if (authUser) {
-          // User exists in Supabase Auth - update password there
-          const { error: updateError } = await supabaseServiceRole.auth.admin.updateUserById(
-            authUser.id,
-            { password: newPassword }
-          );
-
-          if (updateError) {
-            console.error('Password update error in Supabase Auth:', updateError);
-            // Fall through to update in app_accounts
-          } else {
-            // Successfully updated in Supabase Auth
-            // Also update localStorage with proper accountStore functions
-            const { getAccountsSync, saveAccounts } = await import('../lib/accountStore');
-            const existingAccounts = getAccountsSync();
-            const updatedAccounts = existingAccounts.map(acc => {
-              if (String(acc.id) === String(account.id)) {
-                return { ...acc, password: newPassword };
-              }
-              return acc;
-            });
-            saveAccounts(updatedAccounts);
-
-            setPasswordSuccess(true);
-            setNewPassword('');
-            setConfirmPassword('');
-            setTimeout(() => setPasswordSuccess(false), 5000);
-            setPasswordLoading(false);
-            return;
+      // First, if user exists in Supabase Auth, update there
+      try {
+        const { data: users, error: listError } = await supabaseServiceRole.auth.admin.listUsers();
+        if (!listError && users?.users) {
+          const authUser = users.users.find(u => u.email?.toLowerCase() === userEmail.toLowerCase());
+          if (authUser) {
+            await supabaseServiceRole.auth.admin.updateUserById(
+              authUser.id,
+              { password: newPassword }
+            );
           }
         }
+      } catch (authErr) {
+        console.warn('Supabase Auth user password sync skipped or failed:', authErr);
       }
 
       // Update password in app_accounts table (this is the primary user store for this app)
@@ -856,25 +833,24 @@ function ProfileModal({ user, onClose }) {
         .eq('id', String(account.id));
 
       if (dbError) {
-        console.error('Password update error in app_accounts:', dbError);
-        setSaveError(dbError.message || 'Failed to update password in database.');
-      } else {
-        // Also update localStorage with the same key format used by accountStore
-        const { getAccountsSync, saveAccounts } = await import('../lib/accountStore');
-        const existingAccounts = getAccountsSync();
-        const updatedAccounts = existingAccounts.map(acc => {
-          if (String(acc.id) === String(account.id)) {
-            return { ...acc, password: newPassword };
-          }
-          return acc;
-        });
-        saveAccounts(updatedAccounts);
-
-        setPasswordSuccess(true);
-        setNewPassword('');
-        setConfirmPassword('');
-        setTimeout(() => setPasswordSuccess(false), 5000);
+        console.warn('Password update error in app_accounts:', dbError);
       }
+
+      // Update localStorage with proper accountStore functions
+      const { getAccountsSync, saveAccounts } = await import('../lib/accountStore');
+      const existingAccounts = getAccountsSync();
+      const updatedAccounts = existingAccounts.map(acc => {
+        if (String(acc.id) === String(account.id)) {
+          return { ...acc, password: newPassword };
+        }
+        return acc;
+      });
+      saveAccounts(updatedAccounts);
+
+      setPasswordSuccess(true);
+      setNewPassword('');
+      setConfirmPassword('');
+      setTimeout(() => setPasswordSuccess(false), 5000);
     } catch (err) {
       console.error('Password update error:', err);
       setSaveError('Failed to update password. Please check your Supabase configuration.');

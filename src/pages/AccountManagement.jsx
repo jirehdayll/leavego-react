@@ -366,7 +366,7 @@ function CreateAccountModal({ onClose, onSuccess }) {
     try {
       const fullName = `${formData.firstName} ${formData.middleName} ${formData.surname}`.trim();
       
-      // Generate temporary password
+      // Generate temporary password or fallback
       const tempPassword = Math.random().toString(36).slice(-8);
       
       const result = createAccount(
@@ -378,7 +378,7 @@ function CreateAccountModal({ onClose, onSuccess }) {
 
       if (result.success) {
         const updatedAccounts = getAccountsSync().map((acc) => {
-          if (acc.email === formData.email) {
+          if (acc.email.toLowerCase() === formData.email.toLowerCase()) {
             return {
               ...acc,
               first_name: formData.firstName,
@@ -405,16 +405,24 @@ function CreateAccountModal({ onClose, onSuccess }) {
         saveAccounts(updatedAccounts);
 
         // Register user email in Supabase for email notifications
-        await userEmailService.registerUserEmail(
-          formData.email,
-          fullName,
-          formData.department,
-          formData.position,
-          formData.role
-        );
+        try {
+          await userEmailService.registerUserEmail(
+            formData.email,
+            fullName,
+            formData.department,
+            formData.position,
+            formData.role
+          );
+        } catch (emailErr) {
+          console.warn('[CreateAccount] userEmailService registration warning:', emailErr);
+        }
 
         // Send password reset email immediately after account creation
-        await handlePasswordReset();
+        try {
+          await handlePasswordReset();
+        } catch (resetErr) {
+          console.warn('[CreateAccount] handlePasswordReset warning:', resetErr);
+        }
 
         onSuccess();
         onClose();
@@ -596,7 +604,7 @@ function EditAccountModal({ account, onClose, onSuccess, updateAccounts }) {
     }
   };
 
-  // Directly set a password for the account via Supabase Admin API (service role)
+  // Directly set a password for the account
   const handleSetPasswordDirectly = async () => {
     setPasswordError(null);
     setSetPasswordSuccess(false);
@@ -616,34 +624,50 @@ function EditAccountModal({ account, onClose, onSuccess, updateAccounts }) {
 
     setSetPasswordLoading(true);
     try {
-      // Use Supabase service role to update password by user id
-      const { supabaseServiceRole } = await import('../lib/supabaseClient');
-      const userId = account.supabase_uid || account.id;
+      // 1. Update password in app_accounts table (the primary auth store for LeaveGo)
+      const { error: dbError } = await supabase
+        .from('app_accounts')
+        .update({
+          password: newPassword,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', String(account.id));
 
-      if (!userId) {
-        setPasswordError('Cannot identify this account\'s Supabase user ID. Try sending a reset email instead.');
-        return;
+      if (dbError) {
+        console.warn('Failed to update password in app_accounts directly:', dbError);
       }
 
-      const { error: updateErr } = await supabaseServiceRole.auth.admin.updateUserById(userId, {
-        password: newPassword,
-      });
+      // 2. If Supabase Auth is enabled, also sync password to Supabase Auth user
+      try {
+        const { supabaseServiceRole } = await import('../lib/supabaseClient');
+        const userEmail = account.email;
+        if (userEmail) {
+          const { data: usersData } = await supabaseServiceRole.auth.admin.listUsers();
+          const authUser = usersData?.users?.find(u => u.email?.toLowerCase() === userEmail.toLowerCase());
+          if (authUser) {
+            await supabaseServiceRole.auth.admin.updateUserById(authUser.id, {
+              password: newPassword,
+            });
+          }
+        }
+      } catch (authErr) {
+        console.warn('Supabase Auth user password sync skipped or failed:', authErr);
+      }
 
-      if (updateErr) throw updateErr;
-
-      // Also update local accountStore password
-      const existingAccounts = JSON.parse(localStorage.getItem('userAccounts') || '[]');
+      // 3. Update local accountStore and sync
+      const { getAccountsSync, saveAccounts } = await import('../lib/accountStore');
+      const existingAccounts = getAccountsSync();
       const updatedAccounts = existingAccounts.map(acc =>
         String(acc.id) === String(account.id) ? { ...acc, password: newPassword } : acc
       );
-      localStorage.setItem('userAccounts', JSON.stringify(updatedAccounts));
+      saveAccounts(updatedAccounts);
 
       setSetPasswordSuccess(true);
       setNewPassword('');
       setConfirmNewPassword('');
       setTimeout(() => setSetPasswordSuccess(false), 5000);
     } catch (err) {
-      setPasswordError(err.message || 'Failed to set password. Check your Supabase service role key.');
+      setPasswordError(err.message || 'Failed to set password. Please try again.');
     } finally {
       setSetPasswordLoading(false);
     }

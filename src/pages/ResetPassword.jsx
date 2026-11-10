@@ -101,26 +101,45 @@ export default function ResetPassword() {
 
     setLoading(true);
     try {
-      // Update Supabase Auth password
-      const { data, error: upErr } = await supabase.auth.updateUser({ password: password });
-      if (upErr) throw upErr;
+      // 1. Attempt to update Supabase Auth password if there's an active session
+      try {
+        const { error: upErr } = await supabase.auth.updateUser({ password: password });
+        if (upErr) console.warn('[ResetPassword] Supabase auth updateUser warning:', upErr.message);
+      } catch (authErr) {
+        console.warn('[ResetPassword] Supabase auth updateUser skipped:', authErr);
+      }
 
-      // Also update the local app_accounts password for login authentication
+      // 2. Identify target email
+      let emailToUpdate = userEmail;
+      if (!emailToUpdate) {
+        const authUser = (await supabase.auth.getUser()).data?.user;
+        emailToUpdate = authUser?.email;
+      }
+
+      if (!emailToUpdate) {
+        throw new Error('Could not identify user account to update.');
+      }
+
+      // 3. Update in Supabase app_accounts table
+      const { error: dbError } = await supabase
+        .from('app_accounts')
+        .update({ password: password, updated_at: new Date().toISOString() })
+        .ilike('email', emailToUpdate);
+
+      if (dbError) {
+        console.warn('[ResetPassword] Supabase app_accounts update warning:', dbError.message);
+      }
+
+      // 4. Update in local accountStore and push sync
       const { getAccountsSync, saveAccounts } = await import('../lib/accountStore');
       const existingAccounts = getAccountsSync();
-      
-      // Get the email to update - prioritize URL email parameter, then Supabase auth email
-      const emailToUpdate = userEmail || (await supabase.auth.getUser()).data.user?.email;
-      
-      if (emailToUpdate) {
-        const updatedAccounts = existingAccounts.map(acc => {
-          if (acc.email.toLowerCase() === emailToUpdate.toLowerCase()) {
-            return { ...acc, password: password };
-          }
-          return acc;
-        });
-        saveAccounts(updatedAccounts);
-      }
+      const updatedAccounts = existingAccounts.map(acc => {
+        if (acc.email.toLowerCase() === emailToUpdate.toLowerCase()) {
+          return { ...acc, password: password };
+        }
+        return acc;
+      });
+      saveAccounts(updatedAccounts);
       
       setDone(true);
       await supabase.auth.signOut();

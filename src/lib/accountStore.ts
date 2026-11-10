@@ -141,6 +141,10 @@ function fromRemoteRow(row: Record<string, unknown>): AppAccount {
     ...row,
     fullName: row.full_name,
     isActive: row.is_active,
+    firstName: row.first_name,
+    middleName: row.middle_name,
+    employeeType: row.employee_type,
+    salaryRange: row.salary_range,
   });
 }
 
